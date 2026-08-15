@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+import verdict as verdict_rule
+
 
 # ----------------------------------------------------------------------------
 # Configuration
@@ -42,6 +44,16 @@ class MacdParams:
 
     def label(self) -> str:
         return f"{self.fast}/{self.slow}/{self.signal}"
+
+
+@dataclass
+class RsiParams:
+    period: int = 14
+    oversold: int = 30
+    overbought: int = 70
+
+    def label(self) -> str:
+        return f"{self.period}/{self.oversold}-{self.overbought}"
 
 
 @dataclass
@@ -71,6 +83,30 @@ def macd(close: pd.Series, p: MacdParams) -> pd.DataFrame:
     return pd.DataFrame({"macd": line, "signal": sig, "hist": line - sig})
 
 
+def rsi(close: pd.Series, period: int = 14) -> pd.Series:
+    """Wilder's RSI. Smoothing is EWM with alpha = 1/period, as in the original."""
+    delta = close.diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+    avg_gain = gain.ewm(alpha=1 / period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1 / period, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    return (100.0 - 100.0 / (1.0 + rs)).fillna(50.0)
+
+
+def rsi_signal(close: pd.Series, p: RsiParams) -> pd.Series:
+    """Classic mean reversion: enter below oversold, exit above overbought.
+
+    Position is held between the two thresholds — this is how the rule is
+    actually taught, and it is not the same as "long whenever RSI < 30".
+    """
+    r = rsi(close, p.period)
+    sig = pd.Series(np.nan, index=close.index)
+    sig[r < p.oversold] = 1.0
+    sig[r > p.overbought] = 0.0
+    return sig.ffill().fillna(0.0).astype(int)
+
+
 # ----------------------------------------------------------------------------
 # Core engine
 # ----------------------------------------------------------------------------
@@ -83,6 +119,7 @@ def run_single(
     trend_filter: bool = False,
     trend_window: int = 200,
     name: str = "MACD",
+    signal_fn=None,
 ) -> Result:
     """
     df must have columns: open, close  (already split/dividend adjusted).
@@ -96,14 +133,17 @@ def run_single(
         raise ValueError(f"df is missing columns: {sorted(missing)}")
     if df.isna().any().any():
         df = df.dropna()
-    if len(df) < p.slow + p.signal + 5:
+    if len(df) < getattr(p, "slow", 0) + getattr(p, "signal", 0) + getattr(p, "period", 0) * 2 + 5:
         raise ValueError("not enough bars for these parameters")
 
     close = df["close"]
     open_ = df["open"]
 
-    ind = macd(close, p)
-    raw_signal = (ind["macd"] > ind["signal"]).astype(int)
+    if signal_fn is None:
+        ind = macd(close, p)
+        raw_signal = (ind["macd"] > ind["signal"]).astype(int)
+    else:
+        raw_signal = signal_fn(close).astype(int)
 
     if trend_filter:
         sma = close.rolling(trend_window).mean()
@@ -116,7 +156,7 @@ def run_single(
     position = raw_signal.shift(1).fillna(0)
 
     # Warm-up: no trading until the slow EMA and the signal EMA are meaningful.
-    warmup = p.slow + p.signal
+    warmup = getattr(p, "slow", 0) + getattr(p, "signal", 0) + getattr(p, "period", 0) * 2
     position.iloc[:warmup] = 0
 
     # Bar return, open-to-open, is what a position actually earns when
@@ -341,17 +381,18 @@ def report(r: Result) -> str:
         f"  Trades              {s['n_trades']:>9,}",
         f"  Time in market      {s['exposure']:>9.1%}",
         "-" * 62,
-        f"  VERDICT SIGNAL      {_verdict(s)}",
+        verdict_rule.explain(_verdict(s)),
         "=" * 62,
     ]
     return "\n".join(lines)
 
 
-def _verdict(s: dict) -> str:
-    beats = s["cagr"] > s["bench_cagr"]
-    worse_dd = s["max_dd"] < s["bench_max_dd"]
-    if not beats:
-        return "DOESN'T WORK  (loses to buy & hold after costs)"
-    if beats and worse_dd:
-        return "WORKS BUT NOT WORTH IT  (beats return, takes more drawdown)"
-    return "WORKS  (beats buy & hold on return and drawdown)"
+def _verdict(s: dict):
+    """Правило v2 — две оси: доходность и доходность на единицу просадки.
+
+    Определение живёт в verdict.py, чтобы движки не могли разойтись.
+    Правило v1 судило по одной цифре (CAGR) и ломалось на стратегиях,
+    которые меняют доходность на снижение риска. См. verdict.py.
+    """
+    return verdict_rule.decide(s["cagr"], s["bench_cagr"],
+                               s["max_dd"], s["bench_max_dd"])

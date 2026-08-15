@@ -105,13 +105,35 @@ rp = run_portfolio(data)
 check("посчитаны все тикеры", rp.stats["n_tickers"] == 6)
 check("сделок больше, чем в одном тикере", rp.stats["n_trades"] > 100, f"{rp.stats['n_trades']}")
 
-print("\n[10] Вердикт")
+print("\n[10] Вердикт — правило v2, две оси")
+import verdict as V
+
+# хуже по доходности и хуже по риску
 s_lose = dict(cagr=0.02, bench_cagr=0.09, max_dd=-0.4, bench_max_dd=-0.3)
+# лучше по доходности, но просадка глубже
 s_worth = dict(cagr=0.11, bench_cagr=0.09, max_dd=-0.45, bench_max_dd=-0.3)
+# лучше по обеим осям
 s_works = dict(cagr=0.11, bench_cagr=0.09, max_dd=-0.2, bench_max_dd=-0.3)
-check("DOESN'T WORK", dv._verdict(s_lose).startswith("DOESN'T"))
-check("WORKS BUT NOT WORTH IT", dv._verdict(s_worth).startswith("WORKS BUT"))
-check("WORKS", dv._verdict(s_works).startswith("WORKS  "))
+check("хуже по обеим осям -> DOESN'T WORK", dv._verdict(s_lose).label == V.DOESNT_WORK)
+check("доходнее, но просадка глубже -> NOT WORTH IT",
+      dv._verdict(s_worth).label == V.NOT_WORTH_IT)
+check("лучше по обеим осям -> WORKS", dv._verdict(s_works).label == V.WORKS)
+
+# Ради этого случая правило и переписывалось: доходность ниже бенчмарка,
+# но просадка вдвое меньше. Правило v1 называло это DOESN'T WORK.
+s_trade = dict(cagr=0.082, bench_cagr=0.102, max_dd=-0.241, bench_max_dd=-0.508)
+check("меньше доходность, вдвое меньше просадка -> NOT WORTH IT",
+      dv._verdict(s_trade).label == V.NOT_WORTH_IT,
+      f"доход/просадка {V.romad(0.082, -0.241):.2f} против {V.romad(0.102, -0.508):.2f}")
+
+# Порог значимости: разница в пределах шума не должна давать вердикт «работает»
+s_noise = dict(cagr=0.0902, bench_cagr=0.09, max_dd=-0.301, bench_max_dd=-0.3)
+check("разница в пределах порога -> DOESN'T WORK", dv._verdict(s_noise).label == V.DOESNT_WORK)
+
+# Правило должно быть одним и тем же в обоих движках
+import momentum as mom
+check("движки судят по одному правилу",
+      mom.verdict(s_trade).label == dv._verdict(s_trade).label)
 
 print("\n[11] Валидация входных данных")
 for name, fn in [

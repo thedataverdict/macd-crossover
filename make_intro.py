@@ -35,9 +35,12 @@ TEAL = (45, 212, 167)
 RED = (226, 75, 74)
 AMBER = (239, 159, 39)
 
-BLACK_F = "/usr/share/fonts/truetype/lato/Lato-Black.ttf"
-BOLD_F = "/usr/share/fonts/truetype/lato/Lato-Bold.ttf"
-REG_F = "/usr/share/fonts/truetype/lato/Lato-Regular.ttf"
+# Шрифты по роли, а не по пути — см. fonts.py
+from fonts import font_path
+
+BLACK_F = font_path("black")
+BOLD_F = font_path("bold")
+REG_F = font_path("regular")
 
 # (длительность в секундах, что показать)
 #   verdict:N — штамп N-го вердикта

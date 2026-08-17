@@ -15,8 +15,12 @@ FPS   = 30
 W, H  = 1920, 1080
 LINEH = 34
 TOP   = 96
-FONT  = "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"
-FONTB = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+# Шрифты ищутся по роли, а не по пути: абсолютные пути из Linux на Windows
+# не существуют, и PIL на них падал. См. fonts.py
+from fonts import font_path
+
+FONT  = font_path("mono")
+FONTB = font_path("mono-bold")
 
 BG, PANEL, GUT = (13, 17, 23), (22, 27, 34), (48, 54, 61)
 FG, DIM, KW, STR, NUM, FN, CMT = (201, 209, 217), (110, 118, 129), (255, 123, 114), \

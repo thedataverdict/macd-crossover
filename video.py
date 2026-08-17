@@ -22,6 +22,17 @@ Data Verdict — сборка видео из кадров с точной дл�
 
 Уникальные кадры по-прежнему рисуются по одному разу: дублирование стоит
 только протолкнуть готовые байты в трубу.
+
+Два входа:
+
+  render(frames, out)  — список готовых кадров (пути или PIL), как раньше;
+                         годится для записей экрана, где кадров десятки.
+  Stream(out, w, h)    — кадры отдаются по одному, сразу после отрисовки.
+
+Stream появился из-за анимации выпуска 3: там на четыре блока приходится
+больше двенадцати тысяч кадров, и складывать их на диск в виде PNG — это
+пара гигабайт временных файлов плюс сжатие и обратное чтение на каждый кадр.
+В трубу уходят сырые байты, диск не участвует вовсе.
 """
 from __future__ import annotations
 
@@ -30,6 +41,66 @@ import shutil
 import subprocess
 
 from PIL import Image
+
+
+def _encoder(out: pathlib.Path, w: int, h: int, fps: int, crf: int, preset: str):
+    if shutil.which("ffmpeg") is None:
+        raise SystemExit("нужен ffmpeg")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+         "-i", "-",
+         "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+         "-pix_fmt", "yuv420p", str(out)],
+        stdin=subprocess.PIPE)
+
+
+class Stream:
+    """
+    Приёмник кадров: пишет сырые RGB-байты в ffmpeg по мере отрисовки.
+
+        s = video.Stream(path, 1920, 1080, fps=30)
+        for ... : s.write(raw_rgb_bytes)
+        seconds = s.close()
+
+    Размер кадра задаётся при создании и дальше не меняется — ffmpeg уже
+    запущен с этим -s, и кадр другого размера рассыпет всю дорожку. Поэтому
+    длина каждой порции байт проверяется.
+    """
+
+    def __init__(self, out: pathlib.Path, w: int, h: int,
+                 fps: int = 30, crf: int = 20, preset: str = "veryfast"):
+        self.out, self.w, self.h, self.fps = pathlib.Path(out), w, h, fps
+        self.expect = w * h * 3
+        self.n = 0
+        self.proc = _encoder(self.out, w, h, fps, crf, preset)
+
+    def write(self, raw: bytes, times: int = 1):
+        if len(raw) != self.expect:
+            raise ValueError(
+                f"кадр {len(raw)} байт, ожидалось {self.expect} "
+                f"({self.w}x{self.h}x3) — размер фигуры изменился посреди блока")
+        for _ in range(times):
+            self.proc.stdin.write(raw)
+        self.n += times
+        return self.n
+
+    def close(self) -> float:
+        self.proc.stdin.close()
+        self.proc.wait()
+        if self.proc.returncode != 0:
+            raise SystemExit(f"ffmpeg вернул код {self.proc.returncode}")
+        return self.n / self.fps
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 def render(frames, out: pathlib.Path,
